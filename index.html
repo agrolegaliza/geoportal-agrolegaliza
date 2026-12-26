@@ -1,85 +1,843 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>GeoPortal Agro Legaliza</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeoPortal Agro Legaliza</title>
 
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 
-    <style>
-        body {
-            margin: 0;
-            font-family: Arial, sans-serif;
-        }
+<style>
+* { box-sizing: border-box; }
 
-        header {
-            background: #174b32;
-            color: white;
-            padding: 18px;
-            text-align: center;
-        }
+body {
+    margin: 0;
+    font-family: Arial, sans-serif;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+}
 
-        header h1 {
-            margin: 0;
-            font-size: 25px;
-        }
+header {
+    background: #174b32;
+    color: white;
+    padding: 15px;
+    text-align: center;
+}
 
-        header p {
-            margin: 5px 0;
-        }
+header h1 {
+    margin: 0;
+    font-size: 24px;
+}
 
-        #map {
-            height: calc(100dvh - 100px);
-            width: 100%;
-        }
-    </style>
+header p {
+    margin: 5px;
+}
+
+#toolbar {
+    background: #eeeeee;
+    padding: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+button {
+    background: #174b32;
+    color: white;
+    border: none;
+    padding: 12px 16px;
+    border-radius: 5px;
+    cursor: pointer;
+}
+
+button:hover {
+    background: #286b49;
+}
+
+#map {
+    flex: 1;
+    min-height: 200px;
+}
+
+#status {
+    font-size: 13px;
+}
+</style>
 </head>
 
 <body>
 
-    <header>
-        <h1>GEOPORTAL AGRO LEGALIZA</h1>
-        <p>Georreferenciamento e Gestão Territorial</p>
-    </header>
+<header>
+<h1>GEOPORTAL AGRO LEGALIZA</h1>
+<p>Georreferenciamento e Gestão Territorial</p>
+</header>
 
-    <div id="map"></div>
+<div id="toolbar">
 
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<button id="importar">Importar imóvel</button>
+<button id="localizar">Localizar imóvel</button>
+<button id="limpar">Limpar mapa</button>
 
-    <script>
-        const map = L.map('map').setView(
-            [-16.25, -49.98], 12
+<input type="file" id="arquivo"
+accept=".gpkg,.zip,.kml,.kmz,.geojson,.json,.dxf"
+hidden>
+
+<span id="status">Nenhum imóvel importado</span>
+
+</div>
+
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script type="module">
+    const map = L.map('map').setView([-16.25, -49.98], 12);
+
+const satelite = L.tileLayer(
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    {
+        maxZoom: 19,
+        attribution: 'Esri, Maxar, Earthstar Geographics'
+    }
+).addTo(map);
+
+const ruas = L.tileLayer(
+    'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    {
+        maxZoom: 19,
+        attribution: 'OpenStreetMap contributors'
+    }
+);
+
+const controle = L.control.layers({
+    'Imagem de satélite': satelite,
+    'Mapa de ruas': ruas
+}).addTo(map);
+
+L.control.scale({
+    imperial: false,
+    metric: true
+}).addTo(map);
+
+const camadas = [];
+const arquivo = document.getElementById('arquivo');
+const status = document.getElementById('status');
+
+document.getElementById('importar').onclick = () => {
+    arquivo.click();
+};
+
+function localizar() {
+    const limites = L.latLngBounds([]);
+
+    camadas.forEach(camada => {
+        limites.extend(camada.getBounds());
+    });
+
+    if (limites.isValid()) {
+        map.fitBounds(limites, {
+            padding: [35, 35],
+            maxZoom: 19
+        });
+    }
+}
+
+document.getElementById('localizar').onclick = localizar;
+
+document.getElementById('limpar').onclick = () => {
+    camadas.forEach(camada => {
+        map.removeLayer(camada);
+        controle.removeLayer(camada);
+    });
+
+    camadas.length = 0;
+    status.textContent = 'Mapa limpo';
+};
+
+let proj4;
+
+async function carregarProj4() {
+    if (!proj4) {
+        proj4 = (await import(
+            'https://esm.sh/proj4@2.12.1'
+        )).default;
+
+        proj4.defs(
+            'EPSG:4674',
+            '+proj=longlat +ellps=GRS80 +no_defs'
         );
 
-        const ruas = L.tileLayer(
-            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-            {
-                maxZoom: 19,
-                attribution: '&copy; OpenStreetMap contributors'
+        for (let fuso = 18; fuso <= 25; fuso++) {
+            proj4.defs(
+                'EPSG:' + (31960 + fuso),
+                '+proj=utm +zone=' + fuso +
+                ' +south +ellps=GRS80 +units=m +no_defs'
+            );
+        }
+    }
+
+    return proj4;
+}
+
+function selecionarSRC() {
+    const resposta = prompt(
+        'Informe o código EPSG do SRC original:\n' +
+        '31982 - SIRGAS 2000 UTM 22S\n' +
+        '31983 - SIRGAS 2000 UTM 23S\n' +
+        '4674 - SIRGAS 2000 geográfico\n' +
+        '4326 - WGS 84',
+        '31982'
+    );
+
+    if (!resposta) {
+        throw new Error('Importação cancelada');
+    }
+
+    const codigo = resposta.trim().replace(/^EPSG:/i, '');
+
+    if (!/^\d+$/.test(codigo)) {
+        throw new Error('Código EPSG inválido');
+    }
+
+    return 'EPSG:' + codigo;
+}
+
+async function reprojetar(geo, src) {
+    if (!src || src === 'EPSG:4326') {
+        return geo;
+    }
+
+    const p = await carregarProj4();
+
+    function converter(c) {
+        if (typeof c[0] === 'number') {
+            const xy = p(src, 'EPSG:4326', c.slice(0, 2));
+            return [...xy, ...c.slice(2)];
+        }
+
+        return c.map(converter);
+    }
+
+    function geometria(g) {
+        if (!g) return;
+
+        if (g.type === 'GeometryCollection') {
+            g.geometries.forEach(geometria);
+        } else {
+            g.coordinates = converter(g.coordinates);
+        }
+    }
+
+    if (geo.type === 'FeatureCollection') {
+        geo.features.forEach(f => geometria(f.geometry));
+    } else if (geo.type === 'Feature') {
+        geometria(geo.geometry);
+    } else {
+        geometria(geo);
+    }
+
+    return geo;
+}
+    function adicionarCamada(geo, nome) {
+    const camada = L.geoJSON(geo, {
+        filter: f => !!f.geometry,
+
+        style: f => ({
+            color: f.geometry.type.includes('Polygon')
+                ? '#ffff00' : '#00ffff',
+            weight: 3,
+            fillColor: '#28a745',
+            fillOpacity: 0.20
+        }),
+
+        pointToLayer: (f, latlng) =>
+            L.circleMarker(latlng, {
+                radius: 5,
+                color: '#ffffff',
+                fillColor: '#ff3333',
+                fillOpacity: 1
+            }),
+
+        onEachFeature: (f, layer) => {
+            const caixa = document.createElement('div');
+
+            Object.entries(f.properties || {}).forEach(([k, v]) => {
+                const linha = document.createElement('div');
+                linha.textContent = k + ': ' + String(v ?? '');
+                caixa.appendChild(linha);
+            });
+
+            if (caixa.childNodes.length) {
+                layer.bindPopup(caixa);
             }
-        );
+        }
+    });
 
-        const satelite = L.tileLayer(
-            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-            {
-                maxZoom: 19,
-                attribution: 'Esri, Maxar, Earthstar Geographics'
+    if (!camada.getBounds().isValid()) {
+        throw new Error('Camada sem geometria válida');
+    }
+
+    const rotulo = document.createElement('span');
+    rotulo.textContent = nome;
+
+    camada.addTo(map);
+    controle.addOverlay(camada, rotulo.outerHTML);
+    camadas.push(camada);
+}
+
+async function lerKML(texto) {
+    const modulo = await import(
+        'https://esm.sh/@tmcw/togeojson@5.8.1'
+    );
+
+    const xml = new DOMParser().parseFromString(
+        texto, 'application/xml'
+    );
+
+    if (xml.querySelector('parsererror')) {
+        throw new Error('KML inválido');
+    }
+
+    return modulo.kml(xml);
+}
+
+async function lerKMZ(buffer) {
+    const JSZip = (await import(
+        'https://esm.sh/jszip@3.10.1'
+    )).default;
+
+    const zip = await JSZip.loadAsync(buffer);
+
+    const arquivos = Object.keys(zip.files).filter(
+        nome => nome.toLowerCase().endsWith('.kml')
+    );
+
+    if (!arquivos.length) {
+        throw new Error('Nenhum KML encontrado no KMZ');
+    }
+
+    const resultado = [];
+
+    for (const nome of arquivos) {
+        const texto = await zip.files[nome].async('string');
+
+        resultado.push({
+            nome: nome,
+            geo: await lerKML(texto)
+        });
+    }
+
+    return resultado;
+}
+
+async function lerShapefile(buffer) {
+    const JSZip = (await import(
+        'https://esm.sh/jszip@3.10.1'
+    )).default;
+
+    const zip = await JSZip.loadAsync(buffer);
+    const nomes = Object.keys(zip.files).map(n => n.toLowerCase());
+    const shapes = nomes.filter(n => n.endsWith('.shp'));
+
+    if (!shapes.length || shapes.some(
+        n => !nomes.includes(n.slice(0, -4) + '.prj')
+    )) {
+        throw new Error('Inclua o arquivo SHP e seu PRJ no ZIP');
+    }
+
+    const shp = (await import(
+        'https://esm.sh/shpjs@4.0.4'
+    )).default;
+
+    const resultado = await shp(buffer);
+
+    return Array.isArray(resultado)
+        ? resultado
+        : [resultado];
+}
+
+function lerGeometriaGPKG(bytes) {
+    if (bytes[0] !== 71 || bytes[1] !== 80) {
+        throw new Error('Geometria GeoPackage inválida');
+    }
+
+    const flags = bytes[3];
+
+    if (flags & 16) return null;
+
+    const envelope = (flags >> 1) & 7;
+    const tamanhos = [0, 32, 48, 48, 64];
+
+    if (envelope > 4) {
+        throw new Error('Envelope não suportado');
+    }
+
+    let pos = 8 + tamanhos[envelope];
+
+    const dv = new DataView(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength
+    );
+
+    function ler() {
+        const little = dv.getUint8(pos++) === 1;
+
+        function uint() {
+            const v = dv.getUint32(pos, little);
+            pos += 4;
+            return v;
+        }
+
+        function double() {
+            const v = dv.getFloat64(pos, little);
+            pos += 8;
+            return v;
+        }
+
+        const bruto = uint();
+        const tipo = bruto % 1000;
+        const dim = Math.floor(bruto / 1000);
+
+        if (dim > 3) {
+            throw new Error('Dimensão WKB não suportada');
+        }
+
+        const dimensoes = dim === 3 ? 4 : dim ? 3 : 2;
+
+        function ponto() {
+            const c = [];
+
+            for (let i = 0; i < dimensoes; i++) {
+                c.push(double());
             }
+
+            return c.slice(0, 2);
+        }
+
+        function lista(fn) {
+            const n = uint();
+            return Array.from({length: n}, fn);
+        }
+
+        function linha() {
+            return lista(ponto);
+        }
+
+        if (tipo === 1) {
+            return {
+                type: 'Point',
+                coordinates: ponto()
+            };
+        }
+
+        if (tipo === 2) {
+            return {
+                type: 'LineString',
+                coordinates: linha()
+            };
+        }
+
+        if (tipo === 3) {
+            return {
+                type: 'Polygon',
+                coordinates: lista(linha)
+            };
+        }
+
+        if (tipo >= 4 && tipo <= 6) {
+            const tipos = [
+                'MultiPoint',
+                'MultiLineString',
+                'MultiPolygon'
+            ];
+
+            return {
+                type: tipos[tipo - 4],
+                coordinates: lista(() => ler().coordinates)
+            };
+        }
+
+        if (tipo === 7) {
+            return {
+                type: 'GeometryCollection',
+                geometries: lista(ler)
+            };
+        }
+
+        throw new Error('Geometria não suportada: ' + tipo);
+    }
+
+    return ler();
+}
+
+async function lerGPKG(buffer) {
+    const initSqlJs = (await import(
+        'https://esm.sh/sql.js@1.11.0'
+    )).default;
+
+    const SQL = await initSqlJs({
+        locateFile: arquivo =>
+            'https://cdn.jsdelivr.net/npm/sql.js@1.11.0/dist/' +
+            arquivo
+    });
+
+    const db = new SQL.Database(new Uint8Array(buffer));
+
+    const resultado = [];
+
+    const proteger = nome =>
+        '"' + nome.replaceAll('"', '""') + '"';
+
+    try {
+        const tabelas = db.exec(
+            'SELECT table_name, column_name, srs_id ' +
+            'FROM gpkg_geometry_columns'
+        )[0]?.values || [];
+
+        for (const [nome, coluna, id] of tabelas) {
+
+            const dados = db.exec(
+                'SELECT * FROM ' + proteger(nome)
+            )[0];
+
+            if (!dados) continue;
+
+            const indice = dados.columns.indexOf(coluna);
+
+            const features = [];
+
+            for (const linha of dados.values) {
+                if (!linha[indice]) continue;
+
+                const geometria = lerGeometriaGPKG(
+                    linha[indice]
+                );
+
+                if (!geometria) continue;
+
+                const propriedades = {};
+
+                dados.columns.forEach((campo, i) => {
+                    if (i !== indice &&
+                        !(linha[i] instanceof Uint8Array)) {
+                        propriedades[campo] = linha[i];
+                    }
+                });
+
+                features.push({
+                    type: 'Feature',
+                    geometry: geometria,
+                    properties: propriedades
+                });
+            }
+
+            if (!features.length) continue;
+
+            const geo = {
+                type: 'FeatureCollection',
+                features: features
+            };
+
+            const info = db.exec(
+                'SELECT organization, organization_coordsys_id, ' +
+                'definition FROM gpkg_spatial_ref_sys ' +
+                'WHERE srs_id = ' + Number(id)
+            )[0]?.values[0];
+
+            let src;
+
+            if (info &&
+                String(info[0]).toUpperCase() === 'EPSG') {
+
+                src = 'EPSG:' + info[1];
+
+                const p = await carregarProj4();
+
+                if (!p.defs(src)) {
+                    if (info[2] && info[2] !== 'undefined') {
+                        p.defs(src, info[2]);
+                    } else {
+                        src = selecionarSRC();
+                    }
+                }
+
+            } else if (
+                info && info[2] && info[2] !== 'undefined'
+            ) {
+                src = info[2];
+            } else {
+                src = selecionarSRC();
+            }
+
+            await reprojetar(geo, src);
+
+            resultado.push({
+                nome: nome,
+                geo: geo
+            });
+        }
+
+    } finally {
+        db.close();
+    }
+
+    return resultado;
+}
+    async function lerDXF(texto) {
+    const modulo = await import(
+        'https://esm.sh/dxf-parser@1.1.2'
+    );
+
+    const Parser = modulo.default;
+    const parser = new Parser();
+    const desenho = parser.parseSync(texto);
+
+    const features = [];
+    let ignorados = 0;
+
+    for (const entidade of desenho.entities || []) {
+
+        let geometria;
+
+        if (entidade.type === 'POINT') {
+
+            geometria = {
+                type: 'Point',
+                coordinates: [
+                    entidade.position.x,
+                    entidade.position.y
+                ]
+            };
+
+        } else if (
+            ['LINE', 'LWPOLYLINE', 'POLYLINE']
+                .includes(entidade.type) &&
+            entidade.vertices?.length >= 2 &&
+            !entidade.vertices.some(v => v.bulge)
+        ) {
+
+            const coordenadas = entidade.vertices.map(
+                v => [v.x, v.y]
+            );
+
+            if (entidade.shape && coordenadas.length >= 3) {
+
+                const primeiro = coordenadas[0];
+                const ultimo = coordenadas[
+                    coordenadas.length - 1
+                ];
+
+                if (
+                    primeiro[0] !== ultimo[0] ||
+                    primeiro[1] !== ultimo[1]
+                ) {
+                    coordenadas.push([...primeiro]);
+                }
+
+                geometria = {
+                    type: 'Polygon',
+                    coordinates: [coordenadas]
+                };
+
+            } else {
+
+                geometria = {
+                    type: 'LineString',
+                    coordinates: coordenadas
+                };
+
+            }
+
+        } else {
+            ignorados++;
+            continue;
+        }
+
+        features.push({
+            type: 'Feature',
+            geometry: geometria,
+            properties: {
+                camada: entidade.layer,
+                tipo: entidade.type
+            }
+        });
+    }
+
+    if (!features.length) {
+        throw new Error(
+            'Nenhuma geometria DXF compatível encontrada'
+        );
+    }
+
+    if (ignorados) {
+        alert(
+            ignorados +
+            ' entidades CAD não suportadas foram ignoradas.'
+        );
+    }
+
+    const geo = {
+        type: 'FeatureCollection',
+        features: features
+    };
+
+    return await reprojetar(geo, selecionarSRC());
+}
+
+async function lerGeoJSON(texto) {
+
+    const geo = JSON.parse(texto);
+    const crs = geo.crs?.properties?.name;
+
+    if (crs) {
+
+        const codigo = crs.match(/EPSG.*?(\d+)$/i);
+
+        const src = codigo
+            ? 'EPSG:' + codigo[1]
+            : selecionarSRC();
+
+        await reprojetar(geo, src);
+    }
+
+    return geo;
+}
+
+arquivo.addEventListener('change', async () => {
+
+    const selecionado = arquivo.files[0];
+
+    if (!selecionado) return;
+
+    const botao = document.getElementById('importar');
+
+    botao.disabled = true;
+
+    status.textContent =
+        'Importando: ' + selecionado.name;
+
+    try {
+
+        const extensao = selecionado.name
+            .split('.')
+            .pop()
+            .toLowerCase();
+
+        let resultado = [];
+
+        switch (extensao) {
+
+            case 'gpkg':
+
+                resultado = await lerGPKG(
+                    await selecionado.arrayBuffer()
+                );
+
+                break;
+
+            case 'zip':
+
+                const shapes = await lerShapefile(
+                    await selecionado.arrayBuffer()
+                );
+
+                resultado = shapes.map((geo, i) => ({
+                    nome: geo.fileName ||
+                        selecionado.name + ' - ' + (i + 1),
+                    geo: geo
+                }));
+
+                break;
+
+            case 'kml':
+
+                resultado = [{
+                    nome: selecionado.name,
+                    geo: await lerKML(
+                        await selecionado.text()
+                    )
+                }];
+
+                break;
+
+            case 'kmz':
+
+                resultado = await lerKMZ(
+                    await selecionado.arrayBuffer()
+                );
+
+                break;
+
+            case 'geojson':
+            case 'json':
+
+                resultado = [{
+                    nome: selecionado.name,
+                    geo: await lerGeoJSON(
+                        await selecionado.text()
+                    )
+                }];
+
+                break;
+
+            case 'dxf':
+
+                resultado = [{
+                    nome: selecionado.name,
+                    geo: await lerDXF(
+                        await selecionado.text()
+                    )
+                }];
+
+                break;
+
+            default:
+
+                throw new Error(
+                    'Formato de arquivo não suportado'
+                );
+        }
+
+        if (!resultado.length) {
+            throw new Error(
+                'Nenhuma camada encontrada no arquivo'
+            );
+        }
+
+        for (const item of resultado) {
+            adicionarCamada(item.geo, item.nome);
+        }
+
+        localizar();
+
+        status.textContent =
+            'Importação concluída | Camadas: ' +
+            camadas.length;
+
+    } catch (erro) {
+
+        console.error(erro);
+
+        status.textContent =
+            'Erro: ' + erro.message;
+
+        alert(
+            'Não foi possível importar o arquivo:\n' +
+            erro.message
         );
 
-        satelite.addTo(map);
+    } finally {
 
-        L.control.layers({
-            "Imagem de satélite": satelite,
-            "Mapa de ruas": ruas
-        }).addTo(map);
+        arquivo.value = '';
+        botao.disabled = false;
 
-        L.control.scale({
-            imperial: false,
-            metric: true
-        }).addTo(map);
-    </script>
+    }
+});
+
+</script>
 
 </body>
 </html>
