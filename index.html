@@ -98,7 +98,8 @@ hidden>
 const satelite = L.tileLayer(
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     {
-        maxZoom: 19,
+        maxZoom: 23,
+        maxNativeZoom: 19,
         attribution: 'Esri, Maxar, Earthstar Geographics'
     }
 ).addTo(map);
@@ -106,7 +107,8 @@ const satelite = L.tileLayer(
 const ruas = L.tileLayer(
     'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     {
-        maxZoom: 19,
+        maxZoom: 23,
+        maxNativeZoom: 19,
         attribution: 'OpenStreetMap contributors'
     }
 );
@@ -139,7 +141,7 @@ function localizar() {
     if (limites.isValid()) {
         map.fitBounds(limites, {
             padding: [35, 35],
-            maxZoom: 19
+            maxZoom: 23
         });
     }
 }
